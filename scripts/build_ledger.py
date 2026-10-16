@@ -805,6 +805,78 @@ def set_cell_shading(cell, fill_hex):
         shd.set(qn('w:fill'), 'auto')
 
 
+# 表格固定列宽（twips）。按「每个单元格只占一行」设计，经过 Word 实排二分验证：
+#   · Word 实际排版宽度 > PDF 量测字面宽度（中西文自动间距、字距等因素），
+#     日期「10月14日」需 ≥1220 文本区、名称「电子科学与工程学院（微电子学院）」需 ≥3682，
+#     因此直接用下列经真机验证的数值，勿按字面宽度"优化"：
+TABLE_COL_WIDTHS = [3762, 1300, 1300, 1092, 1300, 1300, 1092]
+CELL_MARGIN_LR = 40   # 单元格左右内边距（twips）
+PAGE_MARGIN_LR = 380  # 页面左右边距（twips），收窄为表格腾出足够版心（合计 11146 = 版心宽）
+
+
+def fix_table_layout(table, widths=None):
+    """
+    把表格改为「固定列宽」布局并按 widths 分配，确保任何格子的内容都不换行。
+    同时调小单元格左右内边距、同步 tblGrid 与所有单元格的 tcW（含跨列合并）。
+    """
+    from docx.oxml.ns import qn
+    widths = widths or TABLE_COL_WIDTHS
+    total = sum(widths)
+    tbl = table._tbl
+    tblPr = tbl.tblPr
+
+    def _get_or_add(tag):
+        el = tblPr.find(qn(tag))
+        if el is None:
+            el = tblPr.makeelement(qn(tag), {})
+            tblPr.append(el)
+        return el
+
+    # 1) 固定布局 + 表格总宽
+    _get_or_add('w:tblLayout').set(qn('w:type'), 'fixed')
+    tblW = _get_or_add('w:tblW')
+    tblW.set(qn('w:w'), str(total))
+    tblW.set(qn('w:type'), 'dxa')
+
+    # 2) 单元格左右内边距调小
+    mar = _get_or_add('w:tblCellMar')
+    for side, val in (('w:top', 0), ('w:left', CELL_MARGIN_LR),
+                      ('w:bottom', 0), ('w:right', CELL_MARGIN_LR)):
+        el = mar.find(qn(side))
+        if el is None:
+            el = mar.makeelement(qn(side), {})
+            mar.append(el)
+        el.set(qn('w:w'), str(val))
+        el.set(qn('w:type'), 'dxa')
+
+    # 3) 同步 tblGrid
+    grid = tbl.find(qn('w:tblGrid'))
+    if grid is not None:
+        for gc, w in zip(grid.findall(qn('w:gridCol')), widths):
+            gc.set(qn('w:w'), str(w))
+
+    # 4) 同步每个单元格的 tcW（按 gridSpan 跨列累加）
+    for row in table.rows:
+        idx = 0
+        seen_tc = set()
+        for cell in row.cells:
+            tc = cell._tc
+            if tc in seen_tc:
+                continue
+            seen_tc.add(tc)
+            tcPr = tc.get_or_add_tcPr()
+            span_el = tcPr.find(qn('w:gridSpan'))
+            n = int(span_el.get(qn('w:val'))) if span_el is not None else 1
+            w = sum(widths[idx:idx + n]) or widths[-1]
+            tcW = tcPr.find(qn('w:tcW'))
+            if tcW is None:
+                tcW = tcPr.makeelement(qn('w:tcW'), {})
+                tcPr.append(tcW)
+            tcW.set(qn('w:w'), str(w))
+            tcW.set(qn('w:type'), 'dxa')
+            idx += n
+
+
 def build_word(out_path: Path, base_docx: Path, cur_date, prev_date,
                root_cur, root_prev, rows_cur, rows_prev):
     """
@@ -822,7 +894,13 @@ def build_word(out_path: Path, base_docx: Path, cur_date, prev_date,
     变化值：本期率 − 上期率；为 0（含无上期数据）显示「——」，为正加「+」号，为负自带「-」。
     """
     from docx.shared import RGBColor
+    from docx.shared import Twips
     doc = Document(str(base_docx))
+
+    # 略收窄页面左右边距，为「整表无换行」的固定列宽腾出足够版心
+    sec = doc.sections[0]
+    sec.left_margin = Twips(PAGE_MARGIN_LR)
+    sec.right_margin = Twips(PAGE_MARGIN_LR)
 
     GREY = RGBColor(0x33, 0x33, 0x33)
     BLACK = RGBColor(0, 0, 0)
@@ -929,12 +1007,11 @@ def build_word(out_path: Path, base_docx: Path, cur_date, prev_date,
             for j in (4, 5, 6):
                 set_cell_shading(row.cells[j], "F7CAAC")
 
+    # 固定列宽，确保任何单元格内容都只占一行（不出现一格两行）
+    fix_table_layout(table)
+
     doc.save(str(out_path))
     return out_path
-
-
-def _row_label(name):
-    return LEDGER_ROOT_LABEL if name == "华南师范大学" else name
 
 
 # ===========================================================================
