@@ -54,6 +54,18 @@ REQUIRED_FONTS = {
     "方正楷体_GBK": ["FZKTK.TTF"],
     "方正小标宋_GBK": ["FZXBSK.TTF"],
 }
+
+# 字体替换表：部分字体的 OS/2 fsType=2（禁止嵌入），Word 转 PDF 时无法内嵌，
+# 会静默回退成宋体/微软雅黑，导致「PDF 字体和 Word 里看到的不一样」。
+# 这里统一替换成同款、且允许嵌入（fsType=8）的 GBK 版本，保证两端一致。
+NON_EMBEDDABLE_FONTS = {
+    "方正小标宋简体": "方正小标宋_GBK",
+    "方正小标宋": "方正小标宋_GBK",
+    "FZXiaoBiaoSong-B05S": "方正小标宋_GBK",
+    "方正仿宋简体": "方正仿宋_GBK",
+    "方正楷体简体": "方正楷体_GBK",
+    "方正黑体简体": "方正黑体_GBK",
+}
 # 字体文件可能的备用搜索目录（按顺序）
 FONT_SEARCH_DIRS = [
     Path(r"D:\华师校团委组织部（南海）\字库文件"),
@@ -814,6 +826,26 @@ CELL_MARGIN_LR = 40   # 单元格左右内边距（twips）
 PAGE_MARGIN_LR = 380  # 页面左右边距（twips），收窄为表格腾出足够版心（合计 11146 = 版心宽）
 
 
+def normalize_fonts_for_pdf(paragraph):
+    """
+    把段落里「禁止嵌入」的字体换成同款可嵌入版本（见 NON_EMBEDDABLE_FONTS）。
+    Word 转 PDF 时这类字体会被静默替换成宋体/雅黑，造成 PDF 与 Word 不一致。
+    注意：只改字体**族名**（换成同款），不改字号、颜色、加粗等外观设置。
+    """
+    from docx.oxml.ns import qn
+    for run in paragraph.runs:
+        rPr = run._element.find(qn('w:rPr'))
+        if rPr is None:
+            continue
+        rFonts = rPr.find(qn('w:rFonts'))
+        if rFonts is None:
+            continue
+        for attr in ('w:ascii', 'w:hAnsi', 'w:eastAsia', 'w:cs'):
+            cur = rFonts.get(qn(attr))
+            if cur and cur in NON_EMBEDDABLE_FONTS:
+                rFonts.set(qn(attr), NON_EMBEDDABLE_FONTS[cur])
+
+
 def fix_table_layout(table, widths=None):
     """
     把表格改为「固定列宽」布局并按 widths 分配，确保任何格子的内容都不换行。
@@ -924,6 +956,10 @@ def build_word(out_path: Path, base_docx: Path, cur_date, prev_date,
         r.text = ""
     sub.runs[0].text = f"（数据更新至{cn_date(cur_date)}）"
 
+    # 标题/副标题：把禁止嵌入的字体换成可嵌入同款，避免 PDF 里被回退成宋体
+    normalize_fonts_for_pdf(p0)
+    normalize_fonts_for_pdf(sub)
+
     table = doc.tables[0]
 
     # 表头期次（第1行表头为深红底白字，模板中已存在，无需改色）
@@ -1009,6 +1045,12 @@ def build_word(out_path: Path, base_docx: Path, cur_date, prev_date,
 
     # 固定列宽，确保任何单元格内容都只占一行（不出现一格两行）
     fix_table_layout(table)
+
+    # 表格内同样替换禁止嵌入的字体（保证 PDF 与 Word 一致）
+    for row in table.rows:
+        for cell in row.cells:
+            for para in cell.paragraphs:
+                normalize_fonts_for_pdf(para)
 
     doc.save(str(out_path))
     return out_path
